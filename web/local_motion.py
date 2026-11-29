@@ -62,7 +62,7 @@ def water(base, x, y, strength, time, columns, rows, radius):
     return upper * (1 - mix_y) + lower * mix_y + highlight
 
 
-def render(ffmpeg, source, destination, effect, strength, point, fps, duration):
+def render(ffmpeg, source, destination, effect, strength, point, fps, duration, generation_metadata):
     original = read_frame(ffmpeg, source)
     frame = original.copy()
     height, width = original.shape[:2]
@@ -84,7 +84,8 @@ def render(ffmpeg, source, destination, effect, strength, point, fps, duration):
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
         "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{width}x{height}",
         "-framerate", str(fps), "-i", "pipe:0", "-an", "-c:v", "libx264",
-        "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(destination),
+        "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        "-metadata", generation_metadata, str(destination),
     ]
     with TemporaryFile() as errors:
         with subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors, creationflags=NO_WINDOW) as encoder:

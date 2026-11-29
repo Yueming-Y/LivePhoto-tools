@@ -1,6 +1,7 @@
 import argparse
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -40,6 +41,10 @@ def run_ffmpeg(executable, *options):
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or "FFmpeg 编码失败。")
     return result.stdout
+
+
+def generation_metadata():
+    return f"comment=LivePhoto generation {secrets.token_hex(16)}"
 
 
 def motion_filter(width, height, effect, level):
@@ -103,7 +108,7 @@ def convert(source, destination, effect="push", level="normal"):
         run_ffmpeg(
             ffmpeg, "-i", str(normalized), "-vf", motion, "-an", "-c:v", "libx264",
             "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-            str(output),
+            "-metadata", generation_metadata(), str(output),
         )
         output.replace(destination)
 

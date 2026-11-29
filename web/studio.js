@@ -11,6 +11,13 @@ const level = byId("level");
 const sample = byId("sample");
 const positionTarget = byId("pick-position");
 const moveEffect = byId("move-effect");
+const retryEffect = byId("retry-effect");
+const nextPhoto = byId("next-photo");
+const photoList = byId("photo-list");
+const saveBatch = byId("save-batch");
+const batchShortcutField = byId("batch-shortcut-name");
+const defaultBatchShortcut = batchShortcutField.value;
+const batchShortcutKey = "live-photo-batch-shortcut-name";
 const localPrompts = {
   steam: "点一下图里的杯口或食物表面，蒸汽会从那里往上飘。",
   water: "点一下想让它泛起波纹的水面。",
@@ -24,14 +31,22 @@ const defaultShortcutName = shortcutNameField.value;
 let resultUrl;
 try {
   shortcutNameField.value = localStorage.getItem(shortcutNameKey) || defaultShortcutName;
+  batchShortcutField.value = localStorage.getItem(batchShortcutKey) || defaultBatchShortcut;
 } catch {
   // The name can still be entered for this page when browser storage is unavailable.
 }
 const isDesktop = location.pathname === "/";
 let sessionPath = location.pathname;
-let photo;
+let items = [];
+let active = 0;
+let batchId;
+let batchJob;
+let batchRequest = 0;
+let batchLaunching = false;
+let busy = false;
+let previewSource;
 let previewUrl;
-let point;
+const callback = new URLSearchParams(location.search);
 
 function updateStatus(message, isError = false) {
   status.textContent = message;
@@ -43,6 +58,7 @@ function clearMotion() {
   save.removeAttribute("href");
   positionTarget.hidden = true;
   moveEffect.hidden = true;
+  retryEffect.hidden = true;
   copyVideo.hidden = true;
   videoAddress.hidden = true;
   videoAddress.value = "";
@@ -55,21 +71,73 @@ function clearMotion() {
   byId("empty").hidden = Boolean(previewUrl);
 }
 
-function setPhoto(jpeg, name) {
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  photo = jpeg;
-  previewUrl = URL.createObjectURL(jpeg);
-  still.src = previewUrl;
-  video.poster = previewUrl;
-  byId("file-name").textContent = name;
+function setPhotoView(item) {
+  const source = item.file;
+  if (source !== previewSource) {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewSource = source;
+    previewUrl = source ? URL.createObjectURL(source) : undefined;
+    if (previewUrl) {
+      still.src = previewUrl;
+      video.poster = previewUrl;
+    } else {
+      still.removeAttribute("src");
+      video.removeAttribute("poster");
+    }
+  }
+  byId("file-name").textContent = item.name;
   byId("pick-label").textContent = "更换照片";
 }
 
-function setControlsBusy(busy) {
-  file.disabled = busy;
-  sample.disabled = busy;
-  effect.disabled = busy;
-  level.disabled = busy || effect.value === "still";
+function setControlsBusy(working) {
+  busy = working;
+  file.disabled = working;
+  sample.disabled = working;
+  effect.disabled = working;
+  level.disabled = working || effect.value === "still";
+  if (working) saveBatch.hidden = true;
+}
+
+function renderQueue() {
+  byId("batch").hidden = items.length < 2;
+  if (items.length < 2) return;
+  renderQueueStatus();
+  const rows = items.map((item, index) => {
+    const row = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.disabled = busy;
+    button.setAttribute("aria-pressed", String(index === active));
+    const name = document.createElement("span");
+    name.className = "photo-name";
+    name.textContent = item.name;
+    const state = document.createElement("span");
+    state.className = "photo-state";
+    state.textContent = photoState(item);
+    button.append(name, state);
+    button.addEventListener("click", () => {
+      active = index;
+      renderCurrent();
+      rememberBatch();
+      photoList.children[index]?.firstElementChild?.focus();
+    });
+    row.append(button);
+    return row;
+  });
+  photoList.replaceChildren(...rows);
+}
+
+function renderQueueStatus() {
+  const ready = items.filter((item) => item.path).length;
+  const saved = items.filter((item) => item.saved).length;
+  byId("batch-status").textContent = `共 ${items.length} 张，已生成 ${ready} 张${saved ? `，已保存 ${saved} 张` : ""}`;
+}
+
+function photoState(item) {
+  if (item.saved) return "已保存";
+  if (item.path) return "可保存";
+  if (item.error) return "生成失败";
+  return Object.hasOwn(localPrompts, item.effect) && !item.point ? "待选位置" : "待生成";
 }
 
 function updateShortcutLinks() {
@@ -77,6 +145,8 @@ function updateShortcutLinks() {
   shortcutCheck.href = `shortcuts://open-shortcut?${new URLSearchParams({ name })}`;
   if (!resultUrl) return;
   const callbackPage = new URL(location.pathname, location.origin);
+  callbackPage.searchParams.set("batch", batchId);
+  callbackPage.searchParams.set("photo", String(active));
   const params = new URLSearchParams({ name, input: "text", text: resultUrl });
   for (const outcome of ["success", "error", "cancel"]) {
     callbackPage.searchParams.set("shortcut", outcome);
@@ -84,6 +154,109 @@ function updateShortcutLinks() {
   }
   save.href = `shortcuts://x-callback-url/run-shortcut?${params}`;
 }
+
+function videoKey(item) {
+  return item.path?.split("/").at(-1)?.replace(/\.mp4$/, "");
+}
+
+function setBatchLink(job) {
+  const name = batchShortcutField.value.trim() || defaultBatchShortcut;
+  const manifest = new URL(`${sessionPath}/batch/${job.key}/manifest.txt`, location.origin);
+  const callbackPage = new URL(location.pathname, location.origin);
+  callbackPage.searchParams.set("batch", batchId);
+  callbackPage.searchParams.set("job", job.key);
+  const params = new URLSearchParams({ name, input: "text", text: manifest.href });
+  for (const outcome of ["success", "error", "cancel"]) {
+    callbackPage.searchParams.set("bulk", outcome);
+    params.set(`x-${outcome}`, callbackPage.href);
+  }
+  saveBatch.href = `shortcuts://x-callback-url/run-shortcut?${params}`;
+  saveBatch.textContent = `保存全部实况（${job.videos.length} 张）`;
+  saveBatch.hidden = false;
+  saveBatch.setAttribute("aria-disabled", String(batchLaunching));
+}
+
+async function prepareBatchSave() {
+  const request = ++batchRequest;
+  saveBatch.hidden = true;
+  const videos = items.filter((item) => item.path && !item.saved).map(videoKey);
+  if (busy || items.length < 2 || !videos.length) return;
+  if (batchJob && videos.join(",") === batchJob.videos.join(",")) {
+    setBatchLink(batchJob);
+    return;
+  }
+  try {
+    const response = await fetch(`${sessionPath}/batch`, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({videos}),
+    });
+    const result = await response.json();
+    if (request !== batchRequest || busy) return;
+    if (!response.ok) throw new Error(result.error);
+    const ready = new Set(result.ready);
+    for (const item of items) {
+      if (item.path && !item.saved && !ready.has(videoKey(item))) {
+        item.path = undefined;
+        item.error = "这段短片已过期，请重新生成。";
+      }
+    }
+    batchJob = { key: result.key, videos: result.ready };
+    renderQueue();
+    setBatchLink(batchJob);
+    rememberBatch();
+  } catch (error) {
+    if (request === batchRequest && !busy) {
+      updateStatus(error.message || "无法准备批量保存，请重试。", true);
+    }
+  }
+}
+
+async function syncBatchStatus(job) {
+  const response = await fetch(`${sessionPath}/batch/${encodeURIComponent(job.key)}`);
+  if (!response.ok) {
+    if (response.status === 404) batchJob = undefined;
+    return null;
+  }
+  const result = await response.json();
+  const saved = new Set(result.saved);
+  const missing = new Set(result.missing);
+  for (const item of items) {
+    const id = videoKey(item);
+    if (saved.has(id)) item.saved = true;
+    if (missing.has(id)) {
+      item.path = undefined;
+      item.error = "这段短片已过期，请重新生成。";
+    }
+  }
+  batchJob.videos = result.ready;
+  rememberBatch();
+  return result;
+}
+
+batchShortcutField.addEventListener("input", () => {
+  try {
+    localStorage.setItem(batchShortcutKey, batchShortcutField.value.trim());
+  } catch {
+    // The input still works for the current page.
+  }
+  if (batchJob && !saveBatch.hidden) setBatchLink(batchJob);
+});
+
+saveBatch.addEventListener("click", (event) => {
+  if (batchLaunching || !batchJob) {
+    event.preventDefault();
+    return;
+  }
+  batchLaunching = true;
+  saveBatch.setAttribute("aria-disabled", "true");
+  rememberBatch();
+  updateStatus("正在打开批量快捷指令，请留在快捷指令里等这一批保存完成。");
+  setTimeout(() => {
+    if (!document.hidden && batchLaunching) {
+      batchLaunching = false;
+      saveBatch.setAttribute("aria-disabled", "false");
+    }
+  }, 3000);
+});
 
 shortcutNameField.addEventListener("input", () => {
   try {
@@ -95,9 +268,31 @@ shortcutNameField.addEventListener("input", () => {
 });
 updateShortcutLinks();
 
-function showResult(path) {
-  resultUrl = new URL(path, location.origin).href;
-  video.src = resultUrl;
+async function showResult(item) {
+  const url = new URL(item.path, location.origin).href;
+  resultUrl = url;
+  updateStatus("正在检查短片是否可以保存…");
+  let message;
+  try {
+    const response = await fetch(url, { method: "HEAD", cache: "no-store" });
+    if (response.status === 404) {
+      message = "这段短片已失效。请点「重新生成」，或重新选图。";
+    } else if (!response.ok || !response.headers.get("Content-Type")?.startsWith("video/mp4")) {
+      message = "电脑没有返回可保存的视频。请重新生成短片。";
+    }
+  } catch {
+    message = "连不上电脑，暂时无法保存。请确认手机和电脑在同一局域网。";
+  }
+  if (resultUrl !== url) return;
+  if (message) {
+    item.path = undefined;
+    item.error = message;
+    renderCurrent();
+    prepareBatchSave();
+    rememberBatch();
+    return;
+  }
+  video.src = url;
   video.hidden = false;
   still.hidden = true;
   byId("empty").hidden = true;
@@ -105,14 +300,21 @@ function showResult(path) {
   save.hidden = false;
   copyVideo.hidden = false;
   moveEffect.hidden = !Object.hasOwn(localPrompts, effect.value);
-  updateStatus("动效已生成。轻点保存，交给快捷指令写入相册。");
+  updateStatus(item.saved ? "这张已保存到相册。" : "动效已生成。轻点保存，交给快捷指令写入相册。");
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
     video.play().catch(() => {});
   }
 }
 
 save.addEventListener("click", () => {
+  rememberBatch();
   updateStatus("正在打开快捷指令。如果 Safari 弹出确认，请点「打开」。");
+});
+
+video.addEventListener("error", () => {
+  if (!resultUrl) return;
+  retryEffect.hidden = !items[active]?.file;
+  updateStatus("短片预览无法加载。如果短片已过期，请重新生成。", true);
 });
 
 copyVideo.addEventListener("click", () => {
@@ -137,16 +339,106 @@ copyVideo.addEventListener("click", () => {
   }
 });
 
-const callback = new URLSearchParams(location.search);
-if (callback.get("shortcut") === "success") {
-  updateStatus("快捷指令已完成。请到「照片」里查看新生成的实况。");
+function rememberBatch() {
+  try {
+    const records = items.map(({ file, ...item }) => item);
+    localStorage.setItem("live-photo-active-batch", JSON.stringify({
+      batchId, batchJob, sessionPath, active, records, updated: Date.now(),
+    }));
+  } catch {
+    // The batch stays usable in the current tab when browser storage is unavailable.
+  }
 }
-if (callback.get("shortcut") === "cancel") {
-  updateStatus("快捷指令已取消。可以重新选图或试用样片。", true);
+
+async function sourceStore(files) {
+  const database = await new Promise((resolve, reject) => {
+    const request = indexedDB.open("live-photo-studio", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("selection");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error("Storage is unavailable."));
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = database.transaction("selection", files ? "readwrite" : "readonly");
+      const store = transaction.objectStore("selection");
+      const request = files ? store.put({ batchId, files }, "current") : store.get("current");
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onabort = () => reject(transaction.error);
+      transaction.onerror = () => reject(transaction.error);
+    });
+  } finally {
+    database.close();
+  }
 }
-if (callback.get("shortcut") === "error") {
-  const message = callback.get("errorMessage");
-  updateStatus(message ? `快捷指令报错：${message}` : "快捷指令未完成，请确认已添加「保存局域网实况」。", true);
+
+async function restoreBatch() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("live-photo-active-batch"));
+    if (saved?.sessionPath === sessionPath && Date.now() - saved.updated < 60 * 60 * 1000) {
+      batchId = saved.batchId;
+      batchJob = saved.batchJob;
+      items = saved.records;
+      active = saved.active;
+      const original = await sourceStore().catch(() => null);
+      if (original?.batchId === batchId) {
+        items.forEach((item, index) => { item.file = original.files[index]; });
+      }
+    }
+  } catch {
+    // A fresh selection can be made if no previous batch can be restored.
+  }
+
+  const outcome = callback.get("shortcut");
+  const bulkOutcome = callback.get("bulk");
+  const returnedJob = callback.get("job");
+  let bulkResult;
+  if (batchJob) {
+    try {
+      bulkResult = await syncBatchStatus(batchJob);
+    } catch {
+      // Existing single-photo results can still be used without batch status.
+    }
+  }
+  if (callback.get("batch") === batchId) {
+    const index = Number(callback.get("photo"));
+    if (items[index]) {
+      active = index;
+      if (outcome === "success") items[index].saved = true;
+      rememberBatch();
+    }
+  }
+  setControlsBusy(false);
+  await renderCurrent();
+  prepareBatchSave();
+  if (outcome === "success") updateStatus("已保存。可以预览并保存下一张。");
+  if (outcome === "cancel") updateStatus("取消保存，可以重新点「保存为实况照片」。", true);
+  if (outcome === "error") {
+    const message = callback.get("errorMessage");
+    if (/字典|dictionary/i.test(message || "")) {
+      updateStatus("快捷指令没有收到视频。请重新生成这张，预览正常后再保存。", true);
+    } else {
+      updateStatus(message ? `快捷指令报错：${message}` : "未能保存，请确认已添加快捷指令。", true);
+    }
+  }
+  if (bulkOutcome && callback.get("batch") === batchId) {
+    const error = callback.get("errorMessage");
+    if (bulkResult && bulkResult.saved.length && bulkOutcome === "success" &&
+        !bulkResult.ready.length && !bulkResult.missing.length) {
+      updateStatus(`已保存 ${bulkResult.saved.length} 张实况照片。`);
+    } else if (bulkResult && bulkResult.saved.length) {
+      updateStatus(`已保存 ${bulkResult.saved.length} 张，剩余照片可以继续保存。`, bulkOutcome === "error");
+    } else {
+      updateStatus(error || "未确认批量保存结果。请检查批量快捷指令，再继续保存。", true);
+    }
+  }
+  if (outcome || returnedJob) {
+    const clean = new URL(location.href);
+    for (const field of ["shortcut", "batch", "photo", "bulk", "job", "result", "errorCode", "errorMessage"]) {
+      clean.searchParams.delete(field);
+    }
+    history.replaceState(null, "", clean);
+  }
 }
 
 async function jpegFromPhoto(blob) {
@@ -176,71 +468,144 @@ async function jpegFromPhoto(blob) {
   }
 }
 
-async function renderMotion(loadPhoto) {
-  if (file.disabled) return;
+function renderCurrent() {
+  const item = items[active];
+  if (!item) return;
+  setPhotoView(item);
   clearMotion();
-  updateStatus("正在生成 3 秒动效…");
-  setControlsBusy(true);
-  try {
-    if (loadPhoto) {
-      const { jpeg, name } = await loadPhoto();
-      setPhoto(jpeg, name);
-      point = undefined;
-      still.hidden = false;
-      byId("empty").hidden = true;
-    }
-    const isLocal = Object.hasOwn(localPrompts, effect.value);
-    if (isLocal && !point) {
-      positionTarget.hidden = false;
-      updateStatus(localPrompts[effect.value]);
-      return;
-    }
-    const options = new URLSearchParams({ effect: effect.value, level: level.value });
-    if (isLocal) {
-      options.set("x", point.x.toFixed(5));
-      options.set("y", point.y.toFixed(5));
-    }
-    const response = await fetch(`${sessionPath}/convert?${options}`, {
-      method: "POST", headers: { "Content-Type": "image/jpeg" }, body: photo,
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
-    showResult(result.path);
-  } catch (error) {
-    updateStatus(error.message || "生成失败，请重试。", true);
-  } finally {
-    setControlsBusy(false);
+  nextPhoto.hidden = active >= items.length - 1;
+  effect.value = item.effect;
+  level.value = item.level;
+  level.disabled = busy || item.effect === "still";
+  const isLocal = Object.hasOwn(localPrompts, item.effect);
+  renderQueue();
+  if (item.path) {
+    return showResult(item);
+  } else if (item.file && isLocal && !item.point && !item.error) {
+    positionTarget.hidden = false;
+    updateStatus(localPrompts[item.effect]);
+  } else if (!item.file) {
+    updateStatus("浏览器没有保留原图，请重新选择这张照片。", true);
+  } else {
+    retryEffect.hidden = false;
+    moveEffect.hidden = !isLocal;
+    updateStatus(item.error || "点「重新生成」处理这张照片。", Boolean(item.error));
   }
 }
 
-file.addEventListener("change", () => {
-  const selected = file.files[0];
-  if (!selected || file.disabled) return;
+async function generateItem(item) {
+  item.path = undefined;
+  item.saved = false;
+  item.error = undefined;
+  const isLocal = Object.hasOwn(localPrompts, item.effect);
+  if (isLocal && !item.point) return;
+  try {
+    const jpeg = await jpegFromPhoto(item.file);
+    const options = new URLSearchParams({ effect: item.effect, level: item.level });
+    if (isLocal) {
+      options.set("x", item.point.x.toFixed(5));
+      options.set("y", item.point.y.toFixed(5));
+    }
+    const response = await fetch(`${sessionPath}/convert?${options}`, {
+      method: "POST", headers: { "Content-Type": "image/jpeg" }, body: jpeg,
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    item.path = result.path;
+  } catch (error) {
+    item.error = error.message || "生成失败，请重试。";
+  }
+}
+
+async function startBatch(files) {
+  active = 0;
+  batchJob = undefined;
+  batchLaunching = false;
+  batchId = Array.from(crypto.getRandomValues(new Uint8Array(12)),
+    (byte) => byte.toString(16).padStart(2, "0")).join("");
+  items = files.map((selected) => ({
+    name: selected.name || "测试样片", file: selected, effect: effect.value, level: level.value,
+  }));
+  setPhotoView(items[0]);
+  clearMotion();
+  renderQueue();
+  const stored = sourceStore(files).catch(() => null);
+  for (const [index, item] of items.entries()) {
+    if (!Object.hasOwn(localPrompts, item.effect)) {
+      updateStatus(`正在生成第 ${index + 1} 张，共 ${items.length} 张…`);
+      await generateItem(item);
+    }
+    const state = photoList.children[index]?.firstElementChild?.lastElementChild;
+    if (state) state.textContent = photoState(item);
+    if (items.length > 1) renderQueueStatus();
+  }
+  await stored;
+  rememberBatch();
+}
+
+async function updateActive(changes) {
+  const item = items[active];
+  if (!item || busy) return;
+  setControlsBusy(true);
+  clearMotion();
+  Object.assign(item, changes);
+  renderQueue();
+  if (item.file) {
+    updateStatus("正在生成 3 秒动效…");
+    await generateItem(item);
+  }
+  setControlsBusy(false);
+  renderCurrent();
+  prepareBatchSave();
+  rememberBatch();
+}
+
+file.addEventListener("change", async () => {
+  const selected = Array.from(file.files);
   file.value = "";
-  renderMotion(async () => ({ jpeg: await jpegFromPhoto(selected), name: selected.name }));
+  if (!selected.length || busy) return;
+  setControlsBusy(true);
+  try {
+    await startBatch(selected);
+  } finally {
+    setControlsBusy(false);
+    renderCurrent();
+    prepareBatchSave();
+  }
 });
 
-sample.addEventListener("click", () => {
-  renderMotion(async () => {
+sample.addEventListener("click", async () => {
+  if (busy) return;
+  setControlsBusy(true);
+  try {
     const response = await fetch(`${sessionPath}/sample.jpg`);
     if (!response.ok) throw new Error("加载样图失败，请重新扫描电脑上的二维码。");
-    return { jpeg: await response.blob(), name: "测试样片" };
-  });
+    await startBatch([await response.blob()]);
+    setControlsBusy(false);
+    renderCurrent();
+    prepareBatchSave();
+  } catch (error) {
+    setControlsBusy(false);
+    updateStatus(error.message || "加载样图失败。", true);
+  }
 });
 
 effect.addEventListener("change", () => {
-  point = undefined;
-  if (photo) renderMotion();
+  if (items[active]?.file) updateActive({ effect: effect.value, point: undefined });
   else setControlsBusy(false);
 });
 
 level.addEventListener("change", () => {
-  if (photo) renderMotion();
+  if (items[active]?.file) updateActive({ level: level.value });
 });
 
-moveEffect.addEventListener("click", () => {
-  point = undefined;
-  renderMotion();
+moveEffect.addEventListener("click", () => updateActive({ point: undefined }));
+retryEffect.addEventListener("click", () => updateActive({}));
+nextPhoto.addEventListener("click", () => {
+  if (busy || active >= items.length - 1) return;
+  active += 1;
+  renderCurrent();
+  rememberBatch();
 });
 
 positionTarget.addEventListener("click", (event) => {
@@ -256,12 +621,11 @@ positionTarget.addEventListener("click", (event) => {
     updateStatus("请点照片里面的区域。", true);
     return;
   }
-  point = { x, y };
-  renderMotion();
+  updateActive({ point: { x, y } });
 });
 
+setControlsBusy(true);
 if (isDesktop) {
-  setControlsBusy(true);
   fetch("/local-info").then((response) => {
     if (!response.ok) throw new Error();
     return response.json();
@@ -271,8 +635,9 @@ if (isDesktop) {
     byId("qr").src = "/local-qr.svg";
     byId("phone-link").href = phoneUrl;
     byId("phone-link").textContent = phoneUrl;
-    setControlsBusy(false);
+    return restoreBatch();
   }).catch(() => updateStatus("配对信息加载失败，请重开电脑工具。", true));
 } else {
   document.body.classList.add("phone");
+  restoreBatch();
 }

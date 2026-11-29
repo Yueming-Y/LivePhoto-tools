@@ -9,10 +9,11 @@ from pathlib import Path
 import secrets
 import socket
 import sys
+from dataclasses import dataclass, field
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore, Lock, Timer
 from time import monotonic
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 import webbrowser
 
 
@@ -30,8 +31,15 @@ motion = module_from_spec(spec_from_loader(loader.name, loader))
 loader.exec_module(motion)
 
 MAX_UPLOAD = 10 * 1024 * 1024
-MAX_CACHED_BYTES = 48 * 1024 * 1024
-CACHE_LIFETIME = 20 * 60
+MAX_BATCH_REQUEST = 512 * 1024
+CACHE_LIFETIME = 60 * 60
+
+
+@dataclass
+class SaveBatch:
+    videos: tuple
+    expires: float
+    saved: set = field(default_factory=set)
 
 
 def lan_address():
@@ -45,13 +53,14 @@ def lan_address():
 
 
 class LivePhotoServer(ThreadingHTTPServer):
-    def __init__(self, port, address):
+    def __init__(self, port, address, cache_folder):
         super().__init__(("0.0.0.0", port), Handler)
         self.port = self.server_address[1]
         self.session_path = "/pair/" + secrets.token_urlsafe(12)
         self.phone_url = f"http://{address}:{self.port}{self.session_path}"
+        self.cache_folder = cache_folder
         self.cache = OrderedDict()
-        self.cache_size = 0
+        self.batches = {}
         self.cache_lock = Lock()
         self.encoders = BoundedSemaphore(1)
         qr = qrcode.make(self.phone_url, image_factory=SvgPathImage)
@@ -62,25 +71,66 @@ class LivePhotoServer(ThreadingHTTPServer):
     def trim_cache(self):
         now = monotonic()
         while self.cache:
-            key, (expires, video) = next(iter(self.cache.items()))
-            if expires > now and self.cache_size <= MAX_CACHED_BYTES:
+            key, (expires, path) = next(iter(self.cache.items()))
+            if expires > now:
                 break
+            path.unlink(missing_ok=True)
             self.cache.pop(key)
-            self.cache_size -= len(video)
 
-    def put_video(self, video):
+    def put_video(self, source):
         key = secrets.token_urlsafe(18)
+        cached = self.cache_folder / f"{key}.mp4"
         with self.cache_lock:
-            self.cache[key] = (monotonic() + CACHE_LIFETIME, video)
-            self.cache_size += len(video)
             self.trim_cache()
+            source.replace(cached)
+            self.cache[key] = (monotonic() + CACHE_LIFETIME, cached)
         return key
 
     def get_video(self, key):
         with self.cache_lock:
             self.trim_cache()
-            entry = self.cache.get(key)
-        return entry[1] if entry else None
+            entry = self.cache.pop(key, None)
+            if entry is None:
+                return None
+            path = entry[1]
+            try:
+                video = path.read_bytes()
+            except FileNotFoundError:
+                return None
+            self.cache[key] = (monotonic() + CACHE_LIFETIME, path)
+            return video
+
+    def create_batch(self, videos):
+        with self.cache_lock:
+            self.trim_cache()
+            now = monotonic()
+            for key in [key for key, batch in self.batches.items() if batch.expires <= now]:
+                del self.batches[key]
+            ready = tuple(dict.fromkeys(key for key in videos if key in self.cache))
+            if not ready:
+                return None
+            key = secrets.token_urlsafe(18)
+            self.batches[key] = SaveBatch(ready, now + CACHE_LIFETIME)
+            return key
+
+    def batch_status(self, key, *, saved_video=None):
+        with self.cache_lock:
+            batch = self.batches.get(key)
+            now = monotonic()
+            if batch is None or batch.expires <= now:
+                return None
+            if saved_video is not None:
+                if saved_video not in batch.videos:
+                    return None
+                batch.saved.add(saved_video)
+            batch.expires = now + CACHE_LIFETIME
+            self.trim_cache()
+            pending = [video for video in batch.videos if video not in batch.saved]
+            return {
+                "saved": [video for video in batch.videos if video in batch.saved],
+                "ready": [video for video in pending if video in self.cache],
+                "missing": [video for video in pending if video not in self.cache],
+            }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -122,11 +172,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/local-qr.svg" and local:
             self.send_bytes(200, "image/svg+xml", self.server.qr_svg)
         elif path == "/install.shortcut":
-            shortcut = ROOT / "保存局域网实况.shortcut"
-            self.send_bytes(200, "application/octet-stream", shortcut.read_bytes(), headers={
-                "Content-Disposition": "attachment; filename=\"LAN-Live-Photo.shortcut\"; "
-                "filename*=UTF-8''%E4%BF%9D%E5%AD%98%E5%B1%80%E5%9F%9F%E7%BD%91%E5%AE%9E%E5%86%B5.shortcut",
-            })
+            self.send_shortcut("保存局域网实况", "LAN-Live-Photo")
+        elif path == "/install-batch.shortcut":
+            self.send_shortcut("批量保存局域网实况", "LAN-Live-Photo-Batch")
+        elif path.startswith(f"{session}/batch/"):
+            self.get_batch(path.removeprefix(f"{session}/batch/"))
         elif path == f"{session}/sample.jpg":
             self.send_bytes(200, "image/jpeg", (ROOT / "sample.jpg").read_bytes())
         elif path == f"{session}/sample.mp4":
@@ -140,6 +190,33 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_video(video)
         else:
             self.send_json(404, error="请使用电脑页面显示的二维码进入。")
+
+    def send_shortcut(self, name, fallback):
+        shortcut = ROOT / f"{name}.shortcut"
+        self.send_bytes(200, "application/octet-stream", shortcut.read_bytes(), headers={
+            "Content-Disposition": f'attachment; filename="{fallback}.shortcut"; '
+                                   f"filename*=UTF-8''{quote(shortcut.name)}",
+        })
+
+    def get_batch(self, route):
+        key, _, part = route.partition("/")
+        result = self.server.batch_status(key)
+        if result is None:
+            self.send_json(404, error="批量保存清单已失效，请回网页重试。")
+        elif not part:
+            self.send_json(200, **result)
+        elif part == "manifest.txt":
+            root = f"{self.server.phone_url}/batch/{key}"
+            urls = "\n".join(f"{root}/{video}.mp4" for video in result["ready"])
+            self.send_bytes(200, "text/plain; charset=utf-8", urls.encode())
+        elif part.endswith(".mp4") and part.removesuffix(".mp4") in result["ready"]:
+            video = self.server.get_video(part.removesuffix(".mp4"))
+            if video is None:
+                self.send_json(404, error="短片已过期，请重新生成。")
+            else:
+                self.send_video(video)
+        else:
+            self.send_json(404, error="这段短片已保存或已过期。")
 
     def send_video(self, video):
         headers = {
@@ -172,6 +249,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         session = self.server.session_path
         request = urlsplit(self.path)
+        if request.path == f"{session}/batch":
+            self.create_batch()
+            return
+        if request.path.startswith(f"{session}/batch/") and request.path.endswith(".mp4/saved"):
+            key, _, entry = request.path.removeprefix(f"{session}/batch/").partition("/")
+            video = entry.removesuffix(".mp4/saved")
+            result = self.server.batch_status(key, saved_video=video)
+            if result is None:
+                self.send_json(404, error="找不到这条保存记录。")
+            else:
+                self.send_bytes(204, "text/plain", b"")
+            return
         if request.path != f"{session}/convert":
             self.send_json(404, error="配对已失效，请重新扫码。")
             return
@@ -216,8 +305,9 @@ class Handler(BaseHTTPRequestHandler):
                     motion.convert(source_path, output_path, effect, level)
                 else:
                     local_motion.render(motion.find_ffmpeg(), source_path, output_path, effect,
-                                        motion.MOTION_LEVELS[level], point, motion.FPS, motion.DURATION)
-                key = self.server.put_video(output_path.read_bytes())
+                                        motion.MOTION_LEVELS[level], point, motion.FPS, motion.DURATION,
+                                        motion.generation_metadata())
+                key = self.server.put_video(output_path)
         except (OSError, RuntimeError, ValueError) as error:
             self.log_error("conversion failed: %s", error)
             self.send_json(422, error="这张图生成失败，请换一张或查看电脑窗口。")
@@ -225,6 +315,25 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.server.encoders.release()
         self.send_json(201, path=f"{session}/video/{key}.mp4")
+
+    def create_batch(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= MAX_BATCH_REQUEST:
+                raise ValueError
+            data = json.loads(self.rfile.read(length))
+            videos = data["videos"]
+            if not isinstance(videos, list) or not all(isinstance(key, str) for key in videos):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            self.send_json(400, error="批量保存清单无效。")
+            return
+        key = self.server.create_batch(videos)
+        if key is None:
+            self.send_json(404, error="没有可以保存的短片，请重新生成。")
+            return
+        result = self.server.batch_status(key)
+        self.send_json(201, key=key, ready=result["ready"])
 
     def log_request(self, code="-", size="-"):
         # The pairing key stays out of request logs.
@@ -238,7 +347,9 @@ def main():
     parser.add_argument("--open", action="store_true", help="Open the desktop pairing page")
     args = parser.parse_args()
     motion.find_ffmpeg()
-    with LivePhotoServer(args.port, args.address or lan_address()) as server:
+    with TemporaryDirectory(prefix="livephoto-cache-") as cache_folder, LivePhotoServer(
+        args.port, args.address or lan_address(), Path(cache_folder)
+    ) as server:
         local_url = f"http://127.0.0.1:{server.port}/"
         print(f"Desktop: {local_url}\nPhone:   {server.phone_url}\nCtrl+C to stop.", flush=True)
         if args.open:

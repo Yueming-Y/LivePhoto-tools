@@ -55,7 +55,8 @@ p { line-height: 1.65; color: var(--muted); }
 .button { position: relative; display: inline-flex; justify-content: center; align-items: center; min-height: 48px; padding: 10px 18px; border-radius: 11px; border: 1px solid #536170; color: inherit; background: #27323e; font: inherit; font-weight: 700; text-decoration: none; cursor: pointer; }
 .picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .primary { color: #172513; background: var(--accent); border-color: var(--accent); }
-.install { flex: none; margin-left: auto; border-color: #829d64; color: #daf6ab; }
+.install-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.install { border-color: #829d64; color: #daf6ab; }
 .button:hover, .text-button:hover, .address:hover { filter: brightness(1.13); }
 .picker:focus-within, :focus-visible { outline: 3px solid #b4daff; outline-offset: 4px; }
 .text-button { margin-top: 16px; padding: 5px 0; color: #c8d6e3; background: none; border: 0; font: inherit; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
@@ -69,8 +70,17 @@ summary { cursor: pointer; }
 .setup-option { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .setup-option summary { font-size: 1rem; }
 .shortcut-name { display: block; margin: 14px 0 6px; }
-#shortcut-name, #video-address { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid #536170; border-radius: 8px; color: inherit; background: #111820; font: inherit; }
+#shortcut-name, #batch-shortcut-name, #video-address { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid #536170; border-radius: 8px; color: inherit; background: #111820; font: inherit; }
 #video-address { margin-top: 10px; }
+.batch { margin-top: 18px; }
+.batch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; }
+.batch-actions [aria-disabled="true"] { opacity: .55; cursor: default; }
+.photo-list { list-style: none; margin: 9px 0 0; padding: 0; display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }
+.photo-list li { margin: 0; }
+.photo-list button { display: flex; gap: 10px; justify-content: space-between; align-items: center; width: 100%; min-height: 44px; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--border); background: #111820; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.photo-list button[aria-pressed="true"] { border-color: var(--accent); }
+.photo-list .photo-name { min-width: 0; overflow-wrap: anywhere; }
+.photo-list .photo-state { flex: none; color: var(--muted); font-size: .875rem; }
 ol { padding-left: 22px; margin: 14px 0 0; }
 li { margin-top: 8px; line-height: 1.5; }
 body.phone .layout { grid-template-columns: minmax(0, 1fr); max-width: 620px; }
@@ -78,7 +88,7 @@ body.phone .preview { height: clamp(230px, 66vw, 440px); }
 @media (max-width: 720px) {
   main { padding: 27px 16px 35px; }
   .heading { margin-bottom: 23px; gap: 12px; flex-wrap: wrap; }
-  .install { margin-left: 0; }
+  .install-actions { margin-left: 0; }
   .mark { width: 43px; height: 43px; border-radius: 12px; }
   .mark span { transform: scale(.78); }
   .layout { grid-template-columns: minmax(0, 1fr); }
@@ -86,4 +96,6 @@ body.phone .preview { height: clamp(230px, 66vw, 440px); }
 }
 @media (max-width: 400px) {
   .buttons .button { width: 100%; }
+  .install-actions { width: 100%; }
+  .install-actions .button { flex: 1 1 145px; padding-inline: 10px; }
 }
