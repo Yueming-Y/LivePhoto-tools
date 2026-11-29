@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101419">
+  <title>静图转实况</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="heading">
+      <div class="mark" aria-hidden="true"><span></span></div>
+      <div><h1>静图转实况</h1><p>用 iPhone 的 Safari 打开此页，保存实况照片。</p></div>
+      <a href="/install.shortcut" class="button install">下载快捷指令</a>
+    </header>
+
+    <div class="layout">
+      <section class="card work" aria-label="生成实况">
+        <div class="preview">
+          <div id="empty" class="placeholder" aria-hidden="true"><span></span><span></span><span></span></div>
+          <img id="still" alt="所选图片" hidden>
+          <video id="motion" controls muted playsinline preload="metadata" hidden aria-label="动效预览"></video>
+          <button id="pick-position" class="position-target" type="button" aria-label="点选局部动效位置，按回车使用画面中心" hidden></button>
+        </div>
+        <div class="work-body">
+          <div class="file-info">
+            <h2 id="file-name">选择一张照片</h2>
+            <p id="status" role="status" aria-live="polite">选择动效，然后选图或试用样片。</p>
+          </div>
+          <div class="motion-options">
+            <label for="effect">动效
+              <select id="effect">
+                <optgroup label="镜头动效">
+                  <option value="handheld">自然手持</option>
+                  <option value="push">缓慢推进</option>
+                  <option value="pull">缓慢拉远</option>
+                  <option value="pan-x">水平平移</option>
+                  <option value="pan-y">垂直平移</option>
+                  <option value="breath">呼吸缩放</option>
+                  <option value="still">静止</option>
+                </optgroup>
+                <optgroup label="局部动效">
+                  <option value="steam">局部蒸汽</option>
+                  <option value="water">局部水波</option>
+                </optgroup>
+              </select>
+            </label>
+            <label for="level">幅度
+              <select id="level">
+                <option value="subtle" selected>轻微</option>
+                <option value="normal">标准</option>
+                <option value="strong">明显</option>
+              </select>
+            </label>
+          </div>
+          <div class="buttons">
+            <label class="button picker" for="file"><span id="pick-label">选择照片</span><input id="file" type="file" accept="image/*,.heic,.heif"></label>
+            <button id="move-effect" type="button" class="button" hidden>重选位置</button>
+            <a id="save" class="button primary" hidden>保存为实况照片</a>
+            <button id="copy-video" type="button" class="button" hidden>复制短片地址</button>
+          </div>
+          <input id="video-address" type="text" readonly aria-label="短片地址" hidden>
+          <button id="sample" type="button" class="text-button">试用测试样片</button>
+        </div>
+      </section>
+
+      <aside>
+        <section id="pair" class="card side" hidden>
+          <h2>用 iPhone 扫码</h2>
+          <p>手机和电脑连到同一个 Wi-Fi。用 iPhone 相机扫码，再在 Safari 中打开。</p>
+          <div class="qr"><img id="qr" alt="在 iPhone 打开本地网页的二维码" width="192" height="192"></div>
+          <a id="phone-link" class="address"></a>
+        </section>
+        <details class="card side setup">
+          <summary>首次设置快捷指令</summary>
+          <ol>
+            <li>在 iPhone 上打开一次 <strong>Actions</strong>，再用 <strong>Safari</strong> 打开此页。从微信扫码进来时，复制网页链接并粘贴到 Safari。</li>
+            <li>点页面顶部的 <strong>下载快捷指令</strong>。到「文件」App 的「下载项」打开 <strong>保存局域网实况.shortcut</strong>，点 <strong>添加快捷指令</strong>。</li>
+            <li>回到 Safari，点 <strong>试用测试样片</strong>，再点 <strong>保存为实况照片</strong>。首次运行按提示允许访问局域网和「照片」。</li>
+            <li>在「照片」里打开新生成的那张，确认有 <strong>LIVE</strong> 标记且长按会播放。以后直接选图并保存即可。</li>
+          </ol>
+          <details class="setup-option">
+            <summary>提示找不到快捷指令</summary>
+            <p>对照「快捷指令 → 所有快捷指令」里的名称。如果你改过名，把新名称填在下面。</p>
+            <label class="shortcut-name" for="shortcut-name">网页调用的快捷指令名称</label>
+            <input id="shortcut-name" type="text" value="保存局域网实况" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <p><a id="check-shortcut" class="address">在快捷指令中打开这条指令</a></p>
+          </details>
+          <details class="setup-option">
+            <summary>备用方法</summary>
+            <p><strong>需要手动创建时</strong>，在「快捷指令」新建「保存局域网实况」。添加「获取 URL 内容」，网址选「输入快捷指令的信息」。再添加 Actions 的 <strong>Make Live Photo from Video</strong>，视频选上一步的「URL 的内容」。</p>
+            <p><strong>Safari 点保存没跳转时</strong>，在快捷指令里把「如果没有输入：继续」改成「获取剪贴板」。然后在网页点「复制短片地址」，再到「快捷指令」里运行。</p>
+          </details>
+        </details>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>
