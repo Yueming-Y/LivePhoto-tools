@@ -10,7 +10,8 @@ from tkinter import Tk, filedialog, messagebox
 
 FPS = 30
 DURATION = 3
-MOTION_EFFECTS = ("handheld", "push", "pull", "pan-x", "pan-y", "breath", "still")
+NATURAL_EFFECTS = ("food-natural", "scene-natural")
+MOTION_EFFECTS = (*NATURAL_EFFECTS, "handheld", "push", "pull", "pan-x", "pan-y", "breath", "still")
 MOTION_LEVELS = {"subtle": 0.65, "normal": 1, "strong": 1.55}
 FFMPEG_ON_THIS_PC = Path(
     r"D:\录屏\.video_tools\imageio_ffmpeg\binaries\ffmpeg-win-x86_64-v9.0.2.exe"
@@ -50,6 +51,8 @@ def generation_metadata():
 def motion_filter(width, height, effect, level):
     frames = FPS * DURATION
     strength = MOTION_LEVELS[level]
+    if effect in NATURAL_EFFECTS:
+        return natural_motion_filter(width, height, effect, strength)
     progress = f"on/{frames - 1}"
     ease = f"(1-cos(PI*{progress}))/2"
     mid_x = "(iw-iw/zoom)/2"
@@ -82,6 +85,34 @@ def motion_filter(width, height, effect, level):
                 f"scale={width}:{height}:flags=lanczos"
             )
     return filters + ",setsar=1"
+
+
+def natural_motion_filter(width, height, effect, strength):
+    food = effect == "food-natural"
+    t = f"on/{FPS}"
+    progress = f"on/{FPS * DURATION - 1}"
+    push = 0.018 if food else 0.004
+    zoom = f"1.014+{push * strength}*(0.75*{progress}+0.25*(1-cos(PI*{progress}))/2)"
+    # Small, slow shifts on separate axes avoid a mechanical, repeating shake.
+    drift = strength * (1.0 if food else 0.72)
+    x = f"(iw-iw/zoom)/2+iw*{drift}*(0.0015*sin(2.0*{t})+0.00035*sin(5.7*{t}+0.7))"
+    y = f"(ih-ih/zoom)/2+ih*{drift}*(0.0011*sin(2.7*{t}+0.4)+0.0003*sin(6.1*{t}))"
+    working_w, working_h = width * 2, height * 2
+    filters = (
+        "scale=iw*2:ih*2:flags=lanczos,"
+        f"zoompan=z='{zoom}':x='{x}':y='{y}':d={FPS * DURATION}:"
+        f"s={working_w}x{working_h}:fps={FPS}"
+    )
+    if min(width, height) >= 32:
+        # A tiny fixed tilt suggests how the phone was held. Keep signage level.
+        aspect_guard = min(1.0, 1.33 * min(width, height) / max(width, height))
+        tilt = -0.006 * aspect_guard if food else 0.0
+        roll = (0.0015 if food else 0.0005) * strength * aspect_guard
+        filters += (
+            f",rotate='{tilt}+{roll}*(0.78*sin(2.0*t)+0.22*sin(5.7*t))',"
+            "crop=w='trunc(iw*0.98/2)*2':h='trunc(ih*0.98/2)*2'"
+        )
+    return filters + f",scale={width}:{height}:flags=area,setsar=1"
 
 
 def convert(source, destination, effect="push", level="normal"):

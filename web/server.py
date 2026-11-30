@@ -1,5 +1,8 @@
 import argparse
 from collections import OrderedDict
+from errno import EADDRINUSE
+from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -23,21 +26,41 @@ import android_motion
 
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / ".deps"))
+MOTION_SCRIPT = ROOT.parent / "静图转实况.pyw"
+# Prefer the interpreter's packages so a Windows NumPy wheel built for a
+# different Python version in .deps cannot shadow a compatible installation.
+sys.path.append(str(ROOT / ".deps"))
 try:
     import qrcode
     from qrcode.image.svg import SvgPathImage
     import local_motion
-except ModuleNotFoundError:
-    raise SystemExit("Install dependencies: py -m pip install --target web/.deps -r web/requirements.txt")
+except ImportError as error:
+    raise SystemExit(
+        f"Python {sys.version_info.major}.{sys.version_info.minor} 无法加载网页依赖。\n"
+        f"请用同一个 Python 安装依赖：\n"
+        f'  "{sys.executable}" -m pip install --upgrade --target web/.deps -r web/requirements.txt\n'
+        f"加载错误：{error}"
+    ) from None
 
-loader = SourceFileLoader("motion", str(ROOT.parent / "静图转实况.pyw"))
+loader = SourceFileLoader("motion", str(MOTION_SCRIPT))
 motion = module_from_spec(spec_from_loader(loader.name, loader))
 loader.exec_module(motion)
 
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_BATCH_REQUEST = 512 * 1024
 CACHE_LIFETIME = 60 * 60
+
+
+def backend_revision():
+    digest = sha256()
+    for source in (Path(__file__), MOTION_SCRIPT, ROOT / "local_motion.py",
+                   ROOT / "android_motion.py", ROOT / "requirements.txt"):
+        digest.update(source.read_text(encoding="utf-8").encode("utf-8"))
+        digest.update(b"\x00")
+    return digest.hexdigest()
+
+
+BACKEND_REVISION = backend_revision()
 
 
 @dataclass
@@ -58,6 +81,13 @@ def lan_address():
 
 
 class LivePhotoServer(ThreadingHTTPServer):
+    allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
     def __init__(self, port, address, cache_folder):
         super().__init__(("0.0.0.0", port), Handler)
         self.port = self.server_address[1]
@@ -180,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/studio.js":
             self.send_bytes(200, "text/javascript; charset=utf-8", (ROOT / "studio.js").read_bytes())
         elif path == "/local-info" and local:
-            self.send_json(200, phoneUrl=self.server.phone_url)
+            self.send_json(200, phoneUrl=self.server.phone_url, backendRevision=BACKEND_REVISION)
         elif path == "/local-qr.svg" and local:
             self.send_bytes(200, "image/svg+xml", self.server.qr_svg())
         elif path == "/install.shortcut":
@@ -406,19 +436,54 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--address", help="IPv4 address to put in the QR code")
     parser.add_argument("--open", action="store_true", help="Open the desktop pairing page")
+    parser.add_argument("--check-dependencies", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.check_dependencies:
+        return
+    if args.open and open_running_server(args.port):
+        return
     motion.find_ffmpeg()
-    with TemporaryDirectory(prefix="livephoto-cache-") as cache_folder, LivePhotoServer(
-        args.port, args.address, Path(cache_folder)
-    ) as server:
-        local_url = f"http://127.0.0.1:{server.port}/"
-        print(f"Desktop: {local_url}\nPhone:   {server.phone_url}\nCtrl+C to stop.", flush=True)
-        if args.open:
-            Timer(0.2, webbrowser.open, args=(local_url,)).start()
-        try:
+    try:
+        with TemporaryDirectory(prefix="livephoto-cache-") as cache_folder, LivePhotoServer(
+            args.port, args.address, Path(cache_folder)
+        ) as server:
+            local_url = f"http://127.0.0.1:{server.port}/"
+            print(f"Desktop: {local_url}\nPhone:   {server.phone_url}\nCtrl+C to stop.", flush=True)
+            if args.open:
+                Timer(0.2, webbrowser.open, args=(local_url,)).start()
             server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    except KeyboardInterrupt:
+        pass
+    except OSError as error:
+        if error.errno != EADDRINUSE and getattr(error, "winerror", None) not in (10013, 10048):
+            raise
+        if not (args.open and open_running_server(args.port)):
+            raise SystemExit(f"无法使用端口 {args.port}。请关闭占用端口的程序，或用 --port 指定其他端口。") from None
+
+
+def open_running_server(port):
+    if not port:
+        return False
+    connection = HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("GET", "/local-info")
+        response = connection.getresponse()
+        if response.status != 200:
+            return False
+        data = json.loads(response.read(4096))
+        phone = urlsplit(data.get("phoneUrl", ""))
+        if phone.scheme != "http" or phone.port != port or not phone.path.startswith("/pair/"):
+            return False
+        if data.get("backendRevision") != BACKEND_REVISION:
+            raise SystemExit("检测到旧版服务仍在运行。请关闭原启动窗口，再双击 Start-LivePhoto.cmd。")
+    except (OSError, HTTPException, ValueError, AttributeError, TypeError):
+        return False
+    finally:
+        connection.close()
+    local_url = f"http://127.0.0.1:{port}/"
+    print(f"工具已在运行，正在打开 {local_url}", flush=True)
+    webbrowser.open(local_url)
+    return True
 
 
 if __name__ == "__main__":

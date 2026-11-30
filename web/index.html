@@ -41,6 +41,10 @@
             </label>
             <label for="effect">动效
               <select id="effect">
+                <optgroup label="自然探店">
+                  <option value="food-natural">自然探店 · 菜品特写</option>
+                  <option value="scene-natural">自然探店 · 门头 / 环境</option>
+                </optgroup>
                 <optgroup label="镜头动效">
                   <option value="handheld">自然手持</option>
                   <option value="push">缓慢推进</option>
@@ -76,6 +80,7 @@
           <section id="batch" class="batch" aria-label="所选照片" hidden>
             <p id="batch-status" role="status" aria-live="polite"></p>
             <div class="batch-actions">
+              <button id="download-android-batch" class="button primary" type="button" hidden>直接下载全部</button>
               <a id="save-batch" class="button primary" hidden>保存全部实况</a>
             </div>
             <ul id="photo-list" class="photo-list"></ul>
@@ -116,7 +121,8 @@
         </details>
         <section id="android-setup" class="card side" hidden>
           <h2>在安卓上查看</h2>
-          <p>下载后，在相册里打开原始动态照片 JPG。批量下载的 ZIP 需先解压。如果系统相册只显示静态图，可用 Google 相册打开原文件。</p>
+          <p>单张和「直接下载全部」都会下载动态 JPG。如果浏览器询问是否允许下载多个文件，点「允许」。只有选择 ZIP 时才需要解压。</p>
+          <p>下载后在相册里打开原文件。如果系统相册只显示静态图，可以用 Google 相册打开。</p>
         </section>
       </aside>
     </div>

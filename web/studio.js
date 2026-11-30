@@ -17,6 +17,7 @@ const retryEffect = byId("retry-effect");
 const nextPhoto = byId("next-photo");
 const photoList = byId("photo-list");
 const saveBatch = byId("save-batch");
+const downloadAndroidBatch = byId("download-android-batch");
 const batchShortcutField = byId("batch-shortcut-name");
 const defaultBatchShortcut = batchShortcutField.value;
 const batchShortcutKey = "live-photo-batch-shortcut-name";
@@ -48,6 +49,7 @@ let batchId;
 let batchJob;
 let batchRequest = 0;
 let batchLaunching = false;
+let androidBatchDownloading = false;
 let busy = false;
 let previewSource;
 let previewUrl;
@@ -127,7 +129,10 @@ function setControlsBusy(working) {
   effect.disabled = working;
   level.disabled = working || effect.value === "still";
   platform.disabled = working;
-  if (working) saveBatch.hidden = true;
+  if (working) {
+    saveBatch.hidden = true;
+    downloadAndroidBatch.hidden = true;
+  }
 }
 
 function renderQueue() {
@@ -177,7 +182,7 @@ function updateShortcutLinks() {
   shortcutCheck.href = `shortcuts://open-shortcut?${new URLSearchParams({ name })}`;
   if (!resultUrl) return;
   if (androidSelected()) {
-    save.href = `${sessionPath}/android/${videoKey(items[active])}_MP.jpg`;
+    save.href = androidDownloadPath(videoKey(items[active]));
     save.textContent = "下载安卓动态照片";
     return;
   }
@@ -197,10 +202,18 @@ function videoKey(item) {
   return item.path?.split("/").at(-1)?.replace(/\.mp4$/, "");
 }
 
+function androidDownloadPath(key) {
+  return `${sessionPath}/android/${key}_MP.jpg`;
+}
+
 function setBatchLink(job) {
+  saveBatch.classList.toggle("primary", !androidSelected());
   if (androidSelected()) {
+    downloadAndroidBatch.textContent = `直接下载全部（${job.videos.length} 张）`;
+    downloadAndroidBatch.disabled = androidBatchDownloading;
+    downloadAndroidBatch.hidden = false;
     saveBatch.href = `${sessionPath}/batch/${job.key}/motion-photos.zip`;
-    saveBatch.textContent = `下载全部动态照片（${job.videos.length} 张）`;
+    saveBatch.textContent = "打包下载 ZIP";
     saveBatch.hidden = false;
     saveBatch.setAttribute("aria-disabled", "false");
     return;
@@ -224,6 +237,7 @@ function setBatchLink(job) {
 async function prepareBatchSave() {
   const request = ++batchRequest;
   saveBatch.hidden = true;
+  downloadAndroidBatch.hidden = true;
   const android = androidSelected();
   const videos = items.filter((item) => item.path && (android || !item.saved)).map(videoKey);
   if (busy || items.length < 2 || !videos.length) return;
@@ -306,6 +320,37 @@ saveBatch.addEventListener("click", (event) => {
       saveBatch.setAttribute("aria-disabled", "false");
     }
   }, 3000);
+});
+
+downloadAndroidBatch.addEventListener("click", async () => {
+  const job = batchJob;
+  if (!androidSelected() || !job?.videos.length || androidBatchDownloading) return;
+  androidBatchDownloading = true;
+  downloadAndroidBatch.disabled = true;
+  try {
+    for (const [index, key] of job.videos.entries()) {
+      if (!androidSelected() || batchJob !== job || busy) return;
+      const link = document.createElement("a");
+      link.href = androidDownloadPath(key);
+      link.download = `LIVE_${key}_MP.jpg`;
+      link.hidden = true;
+      document.body.append(link);
+      try {
+        link.click();
+      } finally {
+        link.remove();
+      }
+      updateStatus(`已请求下载 ${index + 1}/${job.videos.length} 张。如果浏览器询问是否允许多个文件下载，请点「允许」。`);
+      if (index + 1 < job.videos.length) {
+        // Space out the requests so the LAN server can generate each JPEG.
+        await new Promise((resolve) => setTimeout(resolve, 450));
+      }
+    }
+    updateStatus(`已向浏览器请求下载 ${job.videos.length} 张动态照片。可在浏览器的「下载」里查看。`);
+  } finally {
+    androidBatchDownloading = false;
+    downloadAndroidBatch.disabled = false;
+  }
 });
 
 shortcutNameField.addEventListener("input", () => {

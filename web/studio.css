@@ -75,7 +75,7 @@ summary { cursor: pointer; }
 #video-address { margin-top: 10px; }
 .batch { margin-top: 18px; }
 .batch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; }
-.batch-actions [aria-disabled="true"] { opacity: .55; cursor: default; }
+.batch-actions [aria-disabled="true"], .batch-actions button:disabled { opacity: .55; cursor: default; }
 .photo-list { list-style: none; margin: 9px 0 0; padding: 0; display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }
 .photo-list li { margin: 0; }
 .photo-list button { display: flex; gap: 10px; justify-content: space-between; align-items: center; width: 100%; min-height: 44px; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--border); background: #111820; color: inherit; font: inherit; text-align: left; cursor: pointer; }
