@@ -50,16 +50,20 @@ def water(base, x, y, strength, time, columns, rows, radius):
     amplitude = min(4.2, radius * 0.012) * strength
     shift_x = amplitude * edge * (0.67 * np.sin(wave) + 0.32 * np.sin(ripple))
     shift_y = amplitude * edge * (0.31 * np.sin(wave + 1) + 0.17 * np.sin(ripple + 1))
-    sample_x = np.clip(columns + shift_x, 0, base.shape[1] - 1)
-    sample_y = np.clip(rows + shift_y, 0, base.shape[0] - 1)
+    highlight = (edge * strength * (2.3 * np.sin(wave) + 1.6 * np.sin(ripple)))[..., None]
+    return sample_rgb(base, columns + shift_x, rows + shift_y) + highlight
+
+
+def sample_rgb(base, sample_x, sample_y):
+    sample_x = np.clip(sample_x, 0, base.shape[1] - 1)
+    sample_y = np.clip(sample_y, 0, base.shape[0] - 1)
     left, top = sample_x.astype(np.intp), sample_y.astype(np.intp)
     right = np.minimum(left + 1, base.shape[1] - 1)
     bottom = np.minimum(top + 1, base.shape[0] - 1)
     mix_x, mix_y = (sample_x - left)[..., None], (sample_y - top)[..., None]
     upper = base[top, left] * (1 - mix_x) + base[top, right] * mix_x
     lower = base[bottom, left] * (1 - mix_x) + base[bottom, right] * mix_x
-    highlight = (edge * strength * (2.3 * np.sin(wave) + 1.6 * np.sin(ripple)))[..., None]
-    return upper * (1 - mix_y) + lower * mix_y + highlight
+    return upper * (1 - mix_y) + lower * mix_y
 
 
 def render(ffmpeg, source, destination, effect, strength, point, fps, duration, generation_metadata):
@@ -80,6 +84,21 @@ def render(ffmpeg, source, destination, effect, strength, point, fps, duration, 
     rows, columns = np.indices(patch.shape[:2], dtype=np.float32)
     x = (columns + left - cx) / radius_x
     y = (cy - (rows + top)) / radius_y
+
+    def frames():
+        for index in range(fps * duration):
+            time = index / fps
+            if effect == "steam":
+                pixels = steam(base, x, y, strength, time)
+            else:
+                pixels = water(base, x, y, strength, time, columns, rows, radius_x)
+            patch[:] = np.rint(pixels).clip(0, 255).astype(np.uint8)
+            yield frame
+
+    encode_frames(ffmpeg, destination, width, height, fps, frames(), generation_metadata)
+
+
+def encode_frames(ffmpeg, destination, width, height, fps, frames, generation_metadata):
     command = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
         "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{width}x{height}",
@@ -90,13 +109,7 @@ def render(ffmpeg, source, destination, effect, strength, point, fps, duration, 
     with TemporaryFile() as errors:
         with subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors, creationflags=NO_WINDOW) as encoder:
             try:
-                for index in range(fps * duration):
-                    time = index / fps
-                    if effect == "steam":
-                        pixels = steam(base, x, y, strength, time)
-                    else:
-                        pixels = water(base, x, y, strength, time, columns, rows, radius_x)
-                    patch[:] = np.rint(pixels).clip(0, 255).astype(np.uint8)
+                for frame in frames:
                     encoder.stdin.write(frame.tobytes())
             except BrokenPipeError:
                 pass

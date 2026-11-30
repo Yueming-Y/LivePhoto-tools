@@ -34,6 +34,7 @@ try:
     import qrcode
     from qrcode.image.svg import SvgPathImage
     import local_motion
+    import reference_motion
 except ImportError as error:
     raise SystemExit(
         f"Python {sys.version_info.major}.{sys.version_info.minor} 无法加载网页依赖。\n"
@@ -54,7 +55,8 @@ CACHE_LIFETIME = 60 * 60
 def backend_revision():
     digest = sha256()
     for source in (Path(__file__), MOTION_SCRIPT, ROOT / "local_motion.py",
-                   ROOT / "android_motion.py", ROOT / "requirements.txt"):
+                   ROOT / "android_motion.py", ROOT / "requirements.txt",
+                   ROOT / "reference_motion.py", reference_motion.PROFILE_PATH):
         digest.update(source.read_text(encoding="utf-8").encode("utf-8"))
         digest.update(b"\x00")
     return digest.hexdigest()
@@ -358,7 +360,7 @@ class Handler(BaseHTTPRequestHandler):
         settings = parse_qs(request.query)
         effect = settings.get("effect", ["push"])[0]
         level = settings.get("level", ["normal"])[0]
-        if effect not in (*motion.MOTION_EFFECTS, *local_motion.EFFECTS) or level not in motion.MOTION_LEVELS:
+        if effect not in (*motion.MOTION_EFFECTS, *local_motion.EFFECTS, reference_motion.EFFECT) or level not in motion.MOTION_LEVELS:
             self.send_json(400, error="请选择有效的动效和幅度。")
             return
         point = None
@@ -392,7 +394,10 @@ class Handler(BaseHTTPRequestHandler):
                 source_path = Path(temp_dir) / "photo.jpg"
                 output_path = Path(temp_dir) / "motion.mp4"
                 source_path.write_bytes(source)
-                if point is None:
+                if effect == reference_motion.EFFECT:
+                    reference_motion.render(motion.find_ffmpeg(), source_path, output_path, level,
+                                            motion.generation_metadata())
+                elif point is None:
                     motion.convert(source_path, output_path, effect, level)
                 else:
                     local_motion.render(motion.find_ffmpeg(), source_path, output_path, effect,
