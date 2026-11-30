@@ -7,14 +7,19 @@ import io
 import json
 from pathlib import Path
 import secrets
+import shutil
 import socket
+from subprocess import TimeoutExpired
 import sys
 from dataclasses import dataclass, field
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from threading import BoundedSemaphore, Lock, Timer
 from time import monotonic
 from urllib.parse import parse_qs, quote, urlsplit
 import webbrowser
+from zipfile import ZIP_STORED, ZipFile
+
+import android_motion
 
 
 ROOT = Path(__file__).resolve().parent
@@ -57,16 +62,23 @@ class LivePhotoServer(ThreadingHTTPServer):
         super().__init__(("0.0.0.0", port), Handler)
         self.port = self.server_address[1]
         self.session_path = "/pair/" + secrets.token_urlsafe(12)
-        self.phone_url = f"http://{address}:{self.port}{self.session_path}"
+        self.address = address
         self.cache_folder = cache_folder
         self.cache = OrderedDict()
         self.batches = {}
         self.cache_lock = Lock()
         self.encoders = BoundedSemaphore(1)
+
+    @property
+    def phone_url(self):
+        address = self.address or lan_address()
+        return f"http://{address}:{self.port}{self.session_path}"
+
+    def qr_svg(self):
         qr = qrcode.make(self.phone_url, image_factory=SvgPathImage)
         svg = io.BytesIO()
         qr.save(svg)
-        self.qr_svg = svg.getvalue()
+        return svg.getvalue()
 
     def trim_cache(self):
         now = monotonic()
@@ -170,13 +182,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/local-info" and local:
             self.send_json(200, phoneUrl=self.server.phone_url)
         elif path == "/local-qr.svg" and local:
-            self.send_bytes(200, "image/svg+xml", self.server.qr_svg)
+            self.send_bytes(200, "image/svg+xml", self.server.qr_svg())
         elif path == "/install.shortcut":
             self.send_shortcut("保存局域网实况", "LAN-Live-Photo")
         elif path == "/install-batch.shortcut":
             self.send_shortcut("批量保存局域网实况", "LAN-Live-Photo-Batch")
         elif path.startswith(f"{session}/batch/"):
             self.get_batch(path.removeprefix(f"{session}/batch/"))
+        elif path.startswith(f"{session}/android/") and path.endswith("_MP.jpg"):
+            key = path.removeprefix(f"{session}/android/").removesuffix("_MP.jpg")
+            self.send_android_photo(key)
         elif path == f"{session}/sample.jpg":
             self.send_bytes(200, "image/jpeg", (ROOT / "sample.jpg").read_bytes())
         elif path == f"{session}/sample.mp4":
@@ -209,6 +224,8 @@ class Handler(BaseHTTPRequestHandler):
             root = f"{self.server.phone_url}/batch/{key}"
             urls = "\n".join(f"{root}/{video}.mp4" for video in result["ready"])
             self.send_bytes(200, "text/plain; charset=utf-8", urls.encode())
+        elif part == "motion-photos.zip":
+            self.send_android_batch(result["ready"])
         elif part.endswith(".mp4") and part.removesuffix(".mp4") in result["ready"]:
             video = self.server.get_video(part.removesuffix(".mp4"))
             if video is None:
@@ -217,6 +234,50 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_video(video)
         else:
             self.send_json(404, error="这段短片已保存或已过期。")
+
+    def send_android_photo(self, key):
+        video = self.server.get_video(key)
+        if video is None:
+            self.send_json(404, error="短片已过期，请重新生成。")
+            return
+        try:
+            photo = android_motion.motion_photo(motion.find_ffmpeg(), video)
+        except (OSError, RuntimeError, TimeoutExpired) as error:
+            self.log_error("Android export failed: %s", error)
+            self.send_json(422, error="无法生成安卓动态照片，请重新生成短片。")
+            return
+        self.send_bytes(200, "image/jpeg", photo, headers={
+            "Content-Disposition": f'attachment; filename="{android_motion.filename(key)}"',
+        })
+
+    def send_android_batch(self, keys):
+        if not keys:
+            self.send_json(404, error="没有可以下载的动态照片，请重新生成。")
+            return
+        with TemporaryFile() as output:
+            try:
+                ffmpeg = motion.find_ffmpeg()
+                with ZipFile(output, "w", ZIP_STORED) as archive:
+                    for key in keys:
+                        video = self.server.get_video(key)
+                        if video is None:
+                            self.send_json(404, error="有短片已过期，请重新生成后再下载。")
+                            return
+                        archive.writestr(android_motion.filename(key), android_motion.motion_photo(ffmpeg, video))
+            except (OSError, RuntimeError, TimeoutExpired) as error:
+                self.log_error("Android batch export failed: %s", error)
+                self.send_json(422, error="无法打包安卓动态照片，请重试。")
+                return
+            size = output.tell()
+            output.seek(0)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Disposition", 'attachment; filename="Live-Motion-Photos.zip"')
+            self.end_headers()
+            if self.command != "HEAD":
+                shutil.copyfileobj(output, self.wfile)
 
     def send_video(self, video):
         headers = {
@@ -348,7 +409,7 @@ def main():
     args = parser.parse_args()
     motion.find_ffmpeg()
     with TemporaryDirectory(prefix="livephoto-cache-") as cache_folder, LivePhotoServer(
-        args.port, args.address or lan_address(), Path(cache_folder)
+        args.port, args.address, Path(cache_folder)
     ) as server:
         local_url = f"http://127.0.0.1:{server.port}/"
         print(f"Desktop: {local_url}\nPhone:   {server.phone_url}\nCtrl+C to stop.", flush=True)

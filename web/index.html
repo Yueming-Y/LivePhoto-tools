@@ -12,8 +12,8 @@
   <main>
     <header class="heading">
       <div class="mark" aria-hidden="true"><span></span></div>
-      <div><h1>静图转实况</h1><p>用 iPhone 的 Safari 打开此页，保存实况照片。</p></div>
-      <div class="install-actions" aria-label="下载快捷指令">
+      <div><h1>静图转实况</h1><p id="platform-hint">在手机上下载或保存生成的动态照片。</p></div>
+      <div id="iphone-downloads" class="install-actions" aria-label="下载快捷指令">
         <a href="/install-batch.shortcut" class="button primary">下载批量快捷指令</a>
         <a href="/install.shortcut" class="button install">下载单张快捷指令</a>
       </div>
@@ -33,6 +33,12 @@
             <p id="status" role="status" aria-live="polite">选择动效，然后选图或试用样片。</p>
           </div>
           <div class="motion-options">
+            <label for="platform">保存格式
+              <select id="platform">
+                <option value="iphone">iPhone 实况照片</option>
+                <option value="android">安卓动态照片</option>
+              </select>
+            </label>
             <label for="effect">动效
               <select id="effect">
                 <optgroup label="镜头动效">
@@ -80,12 +86,12 @@
 
       <aside>
         <section id="pair" class="card side" hidden>
-          <h2>用 iPhone 扫码</h2>
-          <p>手机和电脑连到同一个 Wi-Fi。用 iPhone 相机扫码，再在 Safari 中打开。</p>
-          <div class="qr"><img id="qr" alt="在 iPhone 打开本地网页的二维码" width="192" height="192"></div>
+          <h2>用手机扫码</h2>
+          <p>手机和电脑连到同一个 Wi-Fi。iPhone 用 Safari 打开，安卓用系统浏览器或 Chrome 打开。</p>
+          <div class="qr"><img id="qr" alt="在手机打开本地网页的二维码" width="192" height="192"></div>
           <a id="phone-link" class="address"></a>
         </section>
-        <details class="card side setup">
+        <details id="iphone-setup" class="card side setup">
           <summary>首次设置快捷指令</summary>
           <ol>
             <li>在 iPhone 上打开一次 <strong>Actions</strong>，再用 <strong>Safari</strong> 打开此页。从微信扫码进来时，复制网页链接并粘贴到 Safari。</li>
@@ -108,6 +114,10 @@
             <p><strong>Safari 点保存没跳转时</strong>，在快捷指令里把「如果没有输入：继续」改成「获取剪贴板」。然后在网页点「复制短片地址」，再到「快捷指令」里运行。</p>
           </details>
         </details>
+        <section id="android-setup" class="card side" hidden>
+          <h2>在安卓上查看</h2>
+          <p>下载后，在相册里打开原始动态照片 JPG。批量下载的 ZIP 需先解压。如果系统相册只显示静态图，可用 Google 相册打开原文件。</p>
+        </section>
       </aside>
     </div>
   </main>

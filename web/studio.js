@@ -6,6 +6,8 @@ const status = byId("status");
 const still = byId("still");
 const video = byId("motion");
 const save = byId("save");
+const platform = byId("platform");
+const platformKey = "live-photo-platform";
 const effect = byId("effect");
 const level = byId("level");
 const sample = byId("sample");
@@ -29,9 +31,12 @@ const shortcutCheck = byId("check-shortcut");
 const shortcutNameKey = "live-photo-shortcut-name";
 const defaultShortcutName = shortcutNameField.value;
 let resultUrl;
+platform.value = /Android/i.test(navigator.userAgent) ? "android" : "iphone";
 try {
   shortcutNameField.value = localStorage.getItem(shortcutNameKey) || defaultShortcutName;
   batchShortcutField.value = localStorage.getItem(batchShortcutKey) || defaultBatchShortcut;
+  const preferredPlatform = localStorage.getItem(platformKey);
+  if (preferredPlatform === "iphone" || preferredPlatform === "android") platform.value = preferredPlatform;
 } catch {
   // The name can still be entered for this page when browser storage is unavailable.
 }
@@ -52,6 +57,32 @@ function updateStatus(message, isError = false) {
   status.textContent = message;
   status.classList.toggle("error", isError);
 }
+
+function androidSelected() {
+  return platform.value === "android";
+}
+
+function updatePlatform() {
+  const android = androidSelected();
+  byId("iphone-downloads").hidden = android;
+  byId("iphone-setup").hidden = android;
+  byId("android-setup").hidden = !android;
+  byId("platform-hint").textContent = android ? "下载安卓相册可识别的动态照片。" :
+    "用 iPhone 的 Safari 打开此页，保存实况照片。";
+}
+
+platform.addEventListener("change", () => {
+  try {
+    localStorage.setItem(platformKey, platform.value);
+  } catch {
+    // The format selection still works in this tab.
+  }
+  batchLaunching = false;
+  updatePlatform();
+  renderCurrent();
+  prepareBatchSave();
+});
+updatePlatform();
 
 function clearMotion() {
   save.hidden = true;
@@ -95,6 +126,7 @@ function setControlsBusy(working) {
   sample.disabled = working;
   effect.disabled = working;
   level.disabled = working || effect.value === "still";
+  platform.disabled = working;
   if (working) saveBatch.hidden = true;
 }
 
@@ -129,13 +161,13 @@ function renderQueue() {
 
 function renderQueueStatus() {
   const ready = items.filter((item) => item.path).length;
-  const saved = items.filter((item) => item.saved).length;
+  const saved = androidSelected() ? 0 : items.filter((item) => item.saved).length;
   byId("batch-status").textContent = `共 ${items.length} 张，已生成 ${ready} 张${saved ? `，已保存 ${saved} 张` : ""}`;
 }
 
 function photoState(item) {
-  if (item.saved) return "已保存";
-  if (item.path) return "可保存";
+  if (item.saved && !androidSelected()) return "已保存";
+  if (item.path) return androidSelected() ? "可下载" : "可保存";
   if (item.error) return "生成失败";
   return Object.hasOwn(localPrompts, item.effect) && !item.point ? "待选位置" : "待生成";
 }
@@ -144,6 +176,12 @@ function updateShortcutLinks() {
   const name = shortcutNameField.value.trim() || defaultShortcutName;
   shortcutCheck.href = `shortcuts://open-shortcut?${new URLSearchParams({ name })}`;
   if (!resultUrl) return;
+  if (androidSelected()) {
+    save.href = `${sessionPath}/android/${videoKey(items[active])}_MP.jpg`;
+    save.textContent = "下载安卓动态照片";
+    return;
+  }
+  save.textContent = "保存为实况照片";
   const callbackPage = new URL(location.pathname, location.origin);
   callbackPage.searchParams.set("batch", batchId);
   callbackPage.searchParams.set("photo", String(active));
@@ -160,6 +198,13 @@ function videoKey(item) {
 }
 
 function setBatchLink(job) {
+  if (androidSelected()) {
+    saveBatch.href = `${sessionPath}/batch/${job.key}/motion-photos.zip`;
+    saveBatch.textContent = `下载全部动态照片（${job.videos.length} 张）`;
+    saveBatch.hidden = false;
+    saveBatch.setAttribute("aria-disabled", "false");
+    return;
+  }
   const name = batchShortcutField.value.trim() || defaultBatchShortcut;
   const manifest = new URL(`${sessionPath}/batch/${job.key}/manifest.txt`, location.origin);
   const callbackPage = new URL(location.pathname, location.origin);
@@ -179,9 +224,10 @@ function setBatchLink(job) {
 async function prepareBatchSave() {
   const request = ++batchRequest;
   saveBatch.hidden = true;
-  const videos = items.filter((item) => item.path && !item.saved).map(videoKey);
+  const android = androidSelected();
+  const videos = items.filter((item) => item.path && (android || !item.saved)).map(videoKey);
   if (busy || items.length < 2 || !videos.length) return;
-  if (batchJob && videos.join(",") === batchJob.videos.join(",")) {
+  if (batchJob?.platform === platform.value && videos.join(",") === batchJob.videos.join(",")) {
     setBatchLink(batchJob);
     return;
   }
@@ -194,12 +240,12 @@ async function prepareBatchSave() {
     if (!response.ok) throw new Error(result.error);
     const ready = new Set(result.ready);
     for (const item of items) {
-      if (item.path && !item.saved && !ready.has(videoKey(item))) {
+      if (item.path && (android || !item.saved) && !ready.has(videoKey(item))) {
         item.path = undefined;
         item.error = "这段短片已过期，请重新生成。";
       }
     }
-    batchJob = { key: result.key, videos: result.ready };
+    batchJob = { key: result.key, videos: result.ready, platform: platform.value };
     renderQueue();
     setBatchLink(batchJob);
     rememberBatch();
@@ -242,6 +288,10 @@ batchShortcutField.addEventListener("input", () => {
 });
 
 saveBatch.addEventListener("click", (event) => {
+  if (androidSelected()) {
+    updateStatus("正在打包动态照片。下载后请先解压 ZIP，再在相册里打开照片。");
+    return;
+  }
   if (batchLaunching || !batchJob) {
     event.preventDefault();
     return;
@@ -298,9 +348,13 @@ async function showResult(item) {
   byId("empty").hidden = true;
   updateShortcutLinks();
   save.hidden = false;
-  copyVideo.hidden = false;
+  copyVideo.hidden = androidSelected();
   moveEffect.hidden = !Object.hasOwn(localPrompts, effect.value);
-  updateStatus(item.saved ? "这张已保存到相册。" : "动效已生成。轻点保存，交给快捷指令写入相册。");
+  if (androidSelected()) {
+    updateStatus("动效已生成。下载 JPG 后，在支持动态照片的相册中打开。");
+  } else {
+    updateStatus(item.saved ? "这张已保存到相册。" : "动效已生成。轻点保存，交给快捷指令写入相册。");
+  }
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
     video.play().catch(() => {});
   }
@@ -308,6 +362,10 @@ async function showResult(item) {
 
 save.addEventListener("click", () => {
   rememberBatch();
+  if (androidSelected()) {
+    updateStatus("正在下载动态照片。下载完成后，在相册中打开原文件。");
+    return;
+  }
   updateStatus("正在打开快捷指令。如果 Safari 弹出确认，请点「打开」。");
 });
 
@@ -626,15 +684,23 @@ positionTarget.addEventListener("click", (event) => {
 
 setControlsBusy(true);
 if (isDesktop) {
-  fetch("/local-info").then((response) => {
-    if (!response.ok) throw new Error();
-    return response.json();
-  }).then(({ phoneUrl }) => {
+  const phoneLink = byId("phone-link");
+  async function refreshPairing() {
+    const response = await fetch("/local-info", { cache: "no-store" });
+    if (!response.ok) throw new Error("无法读取电脑地址。");
+    const { phoneUrl } = await response.json();
     sessionPath = new URL(phoneUrl).pathname;
+    if (phoneLink.getAttribute("href") !== phoneUrl) {
+      phoneLink.href = phoneUrl;
+      phoneLink.textContent = phoneUrl;
+      byId("qr").src = `/local-qr.svg?v=${encodeURIComponent(phoneUrl)}`;
+    }
     byId("pair").hidden = false;
-    byId("qr").src = "/local-qr.svg";
-    byId("phone-link").href = phoneUrl;
-    byId("phone-link").textContent = phoneUrl;
+  }
+  refreshPairing().then(() => {
+    setInterval(() => {
+      if (!document.hidden) refreshPairing().catch(() => {});
+    }, 15000);
     return restoreBatch();
   }).catch(() => updateStatus("配对信息加载失败，请重开电脑工具。", true));
 } else {

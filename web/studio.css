@@ -38,6 +38,7 @@ p { line-height: 1.65; color: var(--muted); }
 #status.error { color: #ffc1b2; }
 .motion-options { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 12px; margin-top: 16px; }
 .motion-options label { display: grid; gap: 6px; }
+.motion-options label:first-child { grid-column: 1 / -1; }
 .motion-options select {
   appearance: none;
   width: 100%;
